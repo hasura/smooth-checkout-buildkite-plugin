@@ -7,27 +7,42 @@ if [[ "$BUILDKITE_PLUGIN_SMOOTH_CHECKOUT_SKIP_CHECKOUT" == "true" \
   exit 0
 fi
 
-echo "Removing checkout directory: $BUILDKITE_BUILD_CHECKOUT_PATH"
+if [[ -z "${BUILDKITE_BUILD_CHECKOUT_PATH:-}" || ! -d "$BUILDKITE_BUILD_CHECKOUT_PATH" ]]; then
+  echo "Checkout directory does not exist, nothing to clean up: ${BUILDKITE_BUILD_CHECKOUT_PATH:-}"
+  exit 0
+fi
+
+is_dir_empty() {
+  [[ -z "$(find "$BUILDKITE_BUILD_CHECKOUT_PATH" -mindepth 1 -maxdepth 1 -print -quit 2>/dev/null)" ]]
+}
+
+# Empty the checkout directory in place rather than removing the directory
+# itself. On Buildkite agent v4+, plugin pre-exit hooks run in reverse (LIFO)
+# order, so smooth-checkout's pre-exit can run before other plugins' pre-exit
+# hooks (e.g. smooth-secrets). Those hooks are spawned with
+# $BUILDKITE_BUILD_CHECKOUT_PATH as their working directory and fail before
+# starting if the directory itself no longer exists.
+echo "Cleaning checkout directory: $BUILDKITE_BUILD_CHECKOUT_PATH"
 # redirecting rm's stderr to /dev/null
 # because it would pollute the logs if there were a lot of files inside the folder to be removed.
 # Example: `node_modules` folder created by a different user in a container during a build throwing
 # permission error for each of the files inside it.
-rm -rf "$BUILDKITE_BUILD_CHECKOUT_PATH" 2>/dev/null || {
-  echo "Tried running: rm -rf $BUILDKITE_BUILD_CHECKOUT_PATH"
+find "$BUILDKITE_BUILD_CHECKOUT_PATH" -mindepth 1 -maxdepth 1 -exec rm -rf -- {} + 2>/dev/null || {
+  echo "Tried emptying: $BUILDKITE_BUILD_CHECKOUT_PATH"
   echo "But it failed leaving the following files as residue"
   ls -la "$BUILDKITE_BUILD_CHECKOUT_PATH"
 }
 
-if [ -d "$BUILDKITE_BUILD_CHECKOUT_PATH" ]; then
+if ! is_dir_empty; then
   echo "Attempting to cleanup with sudo"
-  sudo -n rm -rf "$BUILDKITE_BUILD_CHECKOUT_PATH" || {
-    echo "Tried running: sudo -n rm -rf $BUILDKITE_BUILD_CHECKOUT_PATH"
+  sudo -n find "$BUILDKITE_BUILD_CHECKOUT_PATH" -mindepth 1 -maxdepth 1 -exec rm -rf -- {} + || {
+    echo "Tried emptying with sudo: $BUILDKITE_BUILD_CHECKOUT_PATH"
     echo "But it failed leaving the following files as residue"
     ls -la "$BUILDKITE_BUILD_CHECKOUT_PATH"
   }
 fi
 
-if [ ! -d "$BUILDKITE_BUILD_CHECKOUT_PATH" ]; then
+if is_dir_empty; then
   echo "Cleanup completed successfully."
 else
   echo "Cleanup was not successful."
